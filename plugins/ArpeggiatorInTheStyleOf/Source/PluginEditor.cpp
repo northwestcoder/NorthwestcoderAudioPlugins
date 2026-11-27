@@ -530,8 +530,8 @@ void ArpeggiatorInTheStyleOfAudioProcessorEditor::drawRibbonPanel (juce::Graphic
     g.drawRoundedRectangle (canvas, 6.0f, 1.0f);
 
     // Horizontal octave guide lines (C2=36, C3=48, C4=60, C5=72, C6=84)
-    constexpr int kMinPitch = 30;
-    constexpr int kMaxPitch = 92;
+    static constexpr int kMinPitch = 30;
+    static constexpr int kMaxPitch = 92;
     auto pitchToY = [&canvas] (int midiNote) -> float
     {
         const float norm = static_cast<float> (juce::jlimit (kMinPitch, kMaxPitch, midiNote) - kMinPitch)
