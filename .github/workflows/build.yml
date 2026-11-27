@@ -11,6 +11,7 @@ on:
 jobs:
   build-windows:
     runs-on: windows-latest
+    timeout-minutes: 45
 
     steps:
       - name: Checkout repository (with JUCE submodule)
@@ -63,6 +64,7 @@ jobs:
 
   build-macos:
     runs-on: macos-latest
+    timeout-minutes: 45
 
     steps:
       - name: Checkout repository (with JUCE submodule)
@@ -74,7 +76,7 @@ jobs:
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
 
       - name: Build all plugins (Release)
-        run: cmake --build build --parallel
+        run: cmake --build build --parallel $(sysctl -n hw.ncpu)
 
       - name: Stage macOS AU, VST3 & Standalone bundles
         run: |
