@@ -1,5 +1,9 @@
 cmake_minimum_required(VERSION 3.22)
 
+if(APPLE AND NOT DEFINED CMAKE_OSX_ARCHITECTURES)
+    set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "Build universal macOS binaries")
+endif()
+
 project(NorthwestcoderAudioPlugins VERSION 1.0.0)
 
 set(CMAKE_CXX_STANDARD 17)

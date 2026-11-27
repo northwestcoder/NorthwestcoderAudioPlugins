@@ -1,4 +1,4 @@
-name: Build Plugins (Windows)
+name: Build & Package Plugins
 
 on:
   push:
@@ -23,7 +23,7 @@ jobs:
       - name: Build all plugins (Release)
         run: cmake --build build --config Release --parallel
 
-      - name: Collect Windows VST3 & Standalone artifacts
+      - name: Stage Windows VST3 & Standalone binaries
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path artifacts/VST3 | Out-Null
@@ -35,8 +35,55 @@ jobs:
             Copy-Item -Path $_.FullName -Destination artifacts/Standalone/ -Force
           }
 
-      - name: Upload Windows build artifacts
+      - name: Build Windows .exe Installer (Inno Setup)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          iscc packaging\windows\installer.iss
+
+      - name: Upload Windows Installer
         uses: actions/upload-artifact@v4
         with:
-          name: NorthwestcoderAudioPlugins-Windows
+          name: NorthwestcoderAudioPlugins-Windows-Setup
+          path: dist/NorthwestcoderAudioPlugins-Windows-Setup.exe
+
+      - name: Upload Windows Raw Binaries (VST3 + Standalone)
+        uses: actions/upload-artifact@v4
+        with:
+          name: NorthwestcoderAudioPlugins-Windows-Binaries
           path: artifacts/
+
+  build-macos:
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository (with JUCE submodule)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Configure CMake (Universal arm64 + x86_64)
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+
+      - name: Build all plugins (Release)
+        run: cmake --build build --parallel
+
+      - name: Stage macOS AU, VST3 & Standalone bundles
+        run: |
+          mkdir -p artifacts/macOS/AU artifacts/macOS/VST3 artifacts/macOS/Standalone dist
+          find build/plugins -name "*.component" -maxdepth 6 -exec cp -R {} artifacts/macOS/AU/ \;
+          find build/plugins -name "*.vst3" -maxdepth 6 -exec cp -R {} artifacts/macOS/VST3/ \;
+          find build/plugins -name "*.app" -maxdepth 6 -exec cp -R {} artifacts/macOS/Standalone/ \;
+
+      - name: Create macOS Universal DMG
+        run: |
+          hdiutil create -volname "NorthwestcoderAudioPlugins" \
+            -srcfolder artifacts/macOS \
+            -ov -format UDZO \
+            dist/NorthwestcoderAudioPlugins-macOS-Universal.dmg
+
+      - name: Upload macOS Universal DMG
+        uses: actions/upload-artifact@v4
+        with:
+          name: NorthwestcoderAudioPlugins-macOS-Universal-DMG
+          path: dist/NorthwestcoderAudioPlugins-macOS-Universal.dmg
