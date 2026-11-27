@@ -1,0 +1,22 @@
+# Build output
+build/
+cmake-build-*/
+
+# macOS
+.DS_Store
+**/.DS_Store
+
+# IDE / Editor
+.vscode/
+.idea/
+*.user
+*.suo
+*.sln
+*.vcxproj*
+
+# Compiled binaries / artifacts
+*.vst3
+*.component
+*.exe
+*.dll
+*.dylib

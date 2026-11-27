@@ -1,0 +1,42 @@
+name: Build Plugins (Windows)
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository (with JUCE submodule)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Configure CMake
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build all plugins (Release)
+        run: cmake --build build --config Release --parallel
+
+      - name: Collect Windows VST3 & Standalone artifacts
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path artifacts/VST3 | Out-Null
+          New-Item -ItemType Directory -Force -Path artifacts/Standalone | Out-Null
+          Get-ChildItem -Path build/plugins -Recurse -Directory -Filter "*.vst3" | Where-Object { $_.FullName -match "Release" } | ForEach-Object {
+            Copy-Item -Path $_.FullName -Destination artifacts/VST3/ -Recurse -Force
+          }
+          Get-ChildItem -Path build/plugins -Recurse -File -Filter "*.exe" | Where-Object { $_.FullName -match "Release" -and $_.Name -notmatch "juceaide" } | ForEach-Object {
+            Copy-Item -Path $_.FullName -Destination artifacts/Standalone/ -Force
+          }
+
+      - name: Upload Windows build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: NorthwestcoderAudioPlugins-Windows
+          path: artifacts/
