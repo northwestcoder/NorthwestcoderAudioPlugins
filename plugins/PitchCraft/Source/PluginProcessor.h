@@ -97,6 +97,7 @@ public:
     const pitchcraft::NoteProject& getProject() const { return project; }
     void commitProjectChanges(); // Pushes fresh immutable snapshot to audio thread!
     void snapAllToSelectedScale (bool selectedOnly);
+    void tightenPitchDrift (float targetDriftScale, bool selectedOnly);
     void removeAllVibrato (bool selectedOnly);
     void quantizeTimingToGrid (int gridSubdiv, bool selectedOnly);
     void autoDetectAndApplyKey();
@@ -190,6 +191,7 @@ private:
     std::atomic<float>* gridSubdivParam    = nullptr;
     std::atomic<float>* retuneSpeedParam   = nullptr;
     std::atomic<float>* globalPitchParam   = nullptr;
+    std::atomic<float>* globalDriftParam   = nullptr;
     std::atomic<float>* globalVibratoParam = nullptr;
     std::atomic<float>* globalFormantParam = nullptr;
     std::atomic<float>* mixParam           = nullptr;

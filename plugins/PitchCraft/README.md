@@ -28,9 +28,10 @@ When you insert PitchCraft as an Audio Unit (`aufx`) on an audio track in **Logi
    - Set **BPM** (defaults to `104.0 BPM`), **Time Sig** (`4/4`, `3/4`, `6/8`, `5/4`), and **Grid** (`1/1`..`1/16`, `Off`).
    - Click **`AUTO KEY`** to detect the vocal's Key & Scale automatically (e.g. `E Major`), or choose them manually. In-scale pitch rows and piano keys are highlighted on the grid.
 3. **Global One-Click Macros:**
-   - **`SNAP TO SCALE`**: Quantizes all notes (or selected notes) to the active Key & Scale.
-   - **`REMOVE VIBRATO`**: Flattens pitch modulation/vibrato (`0%`) on all notes (or selected notes).
-   - **`QUANTIZE TIME`**: Snaps note start times to the active metered beat/subdivision grid.
+   - **`SNAP SCALE`**: Quantizes all notes (or selected notes) to the active Key & Scale.
+   - **`TIGHTEN DRIFT`**: Flattens slow intonation sag (`Pitch Drift = 0%`) while preserving the singer's natural vibrato.
+   - **`NO VIBRATO`**: Flattens fast vibrato (`Vibrato = 0%`) on all notes (or selected notes).
+   - **`QUANTIZE`**: Snaps note start times to the active metered beat/subdivision grid.
 
 ---
 
@@ -47,17 +48,23 @@ When you insert PitchCraft as an Audio Unit (`aufx`) on an audio track in **Logi
 ### Edit Tools (Keys `1`–`5`)
 - **`1` `PITCH`**: Drag a note blob vertically to shift pitch (snaps to scale; hold `Shift` for free microtonal cents). Drag left/right edges to adjust timing.
 - **`2` `TIMING`**: Drag a note's body horizontally to move it in time (snaps to metered grid; hold `Shift` for free timing), or drag its left/right edges to stretch/compress duration.
-- **`3` `VIBRATO`**: Drag vertically on a note to scale its vibrato depth (`0%` completely flat up to `200%` exaggerated). Double-click sets `0%`.
-- **`4` `FORMANT`**: Drag vertically to change vocal timbre without changing pitch:
+- **`3` `VIBRATO`**: Drag vertically on a note to scale its vibrato depth (`0%` completely flat up to `200%` exaggerated). Hold **`Shift` + Drag** to adjust **Pitch Drift** (`0%` tight intonation center to `100%` natural drift). Double-click sets vibrato to `0%`.
+- **`4` `FORMANT`**: Drag vertically to change vocal timbre without changing pitch (uses **4-iteration True-Envelope cepstral tracking** for natural throat/chest resonance):
   - **Lower formant (`-12 st` .. `0 st`)**: Deeper, chestier, **darker** timbre (blobs tint indigo/blue).
   - **Higher formant (`0 st` .. `+12 st`)**: Brighter, nasal, **shrill** timbre (blobs tint coral/magenta).
 - **`5` `SPLIT` + `MERGE`**: Click inside any note blob with **`SPLIT`** to cut it into two independent notes. Select adjacent notes and click **`MERGE`** to combine them.
 
+### DSP Engine Highlights
+- **Transient Phase Reset:** Broadband/high-frequency spectral flux spikes reset synthesis phases on consonant attacks (`t`, `p`, `k`) to prevent 42 ms FFT smearing.
+- **Harmonic vs. Breath/Sibilance Separation:** Spectral peaks are pitch/formant-shifted while broadband air and high-frequency sibilance remain unpitched at their original frequencies.
+- **True-Envelope Formants:** Iterative cepstral envelope estimation prevents inter-harmonic valleys from pulling down vocal formant peaks.
+
 ### Bottom Inspector & Hybrid Knobs
-- **Selected Note Inspector (Left)**: Fine sliders for **`NOTE PITCH`** (`st`), **`NOTE VIBRATO`** (`%`), **`NOTE FORMANT`** (`st`), and **`RESET NOTE`**.
+- **Selected Note Inspector (Left)**: Fine sliders for **`NOTE PITCH`** (`st`), **`PITCH DRIFT`** (`%`), **`NOTE VIBRATO`** (`%`), **`NOTE FORMANT`** (`st`), and **`RESET NOTE`**.
 - **Global Hybrid Knobs (Right)**:
   - **`RETUNE`** (`0–150 ms`): Auto-Tune correction speed in `LIVE` mode (`0 ms` = instant hard-tune).
   - **`PITCH`** (`-12..+12 st`): Global pitch offset layered on top of all notes (or live input).
+  - **`DRIFT`** (`0–100%`): Global slow pitch-drift multiplier (tighten wandering pitch while keeping vibrato).
   - **`VIBRATO`** (`0–200%`): Global vibrato multiplier across the track or live voice.
   - **`FORMANT`** (`-12..+12 st`): Global formant shift (`Dark` to `Shrill`).
   - **`MIX`** (`0–100%`): Wet/dry blend.

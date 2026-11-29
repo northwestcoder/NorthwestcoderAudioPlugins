@@ -66,10 +66,11 @@ private:
     // Second bar: Key/Scale + Macros + Tools + Undo/Zoom
     juce::ComboBox keyBox;
     juce::ComboBox scaleBox;
-    juce::TextButton detectKeyBtn { "AUTO KEY" };
-    juce::TextButton snapScaleBtn { "SNAP TO SCALE" };
-    juce::TextButton removeVibBtn { "REMOVE VIBRATO" };
-    juce::TextButton quantizeBtn  { "QUANTIZE TIME" };
+    juce::TextButton detectKeyBtn    { "AUTO KEY" };
+    juce::TextButton snapScaleBtn    { "SNAP SCALE" };
+    juce::TextButton tightenDriftBtn { "TIGHTEN DRIFT" };
+    juce::TextButton removeVibBtn    { "NO VIBRATO" };
+    juce::TextButton quantizeBtn     { "QUANTIZE" };
 
     juce::TextButton toolPitchBtn   { "PITCH" };
     juce::TextButton toolTimingBtn  { "TIMING" };
@@ -90,20 +91,22 @@ private:
     juce::Label hoverInfoLabel;
 
     juce::Slider notePitchSlider;
+    juce::Slider noteDriftSlider;
     juce::Slider noteVibratoSlider;
     juce::Slider noteFormantSlider;
-    juce::Label notePitchLabel, noteVibratoLabel, noteFormantLabel;
+    juce::Label notePitchLabel, noteDriftLabel, noteVibratoLabel, noteFormantLabel;
     juce::TextButton resetNoteBtn { "RESET NOTE" };
 
     juce::Slider retuneSpeedSlider;
     juce::Slider globalPitchSlider;
+    juce::Slider globalDriftSlider;
     juce::Slider globalVibratoSlider;
     juce::Slider globalFormantSlider;
     juce::Slider mixSlider;
     juce::Slider outputGainSlider;
 
-    juce::Label retuneSpeedLabel, globalPitchLabel, globalVibratoLabel, globalFormantLabel, mixLabel, outputGainLabel;
-    juce::Label retuneSpeedVal, globalPitchVal, globalVibratoVal, globalFormantVal, mixVal, outputGainVal;
+    juce::Label retuneSpeedLabel, globalPitchLabel, globalDriftLabel, globalVibratoLabel, globalFormantLabel, mixLabel, outputGainLabel;
+    juce::Label retuneSpeedVal, globalPitchVal, globalDriftVal, globalVibratoVal, globalFormantVal, mixVal, outputGainVal;
 
     using SliderAttachment   = juce::AudioProcessorValueTreeState::SliderAttachment;
     using ComboBoxAttachment = juce::AudioProcessorValueTreeState::ComboBoxAttachment;
@@ -118,6 +121,7 @@ private:
 
     std::unique_ptr<SliderAttachment> retuneAttachment;
     std::unique_ptr<SliderAttachment> globalPitchAttachment;
+    std::unique_ptr<SliderAttachment> globalDriftAttachment;
     std::unique_ptr<SliderAttachment> globalVibAttachment;
     std::unique_ptr<SliderAttachment> globalFormantAttachment;
     std::unique_ptr<SliderAttachment> mixAttachment;

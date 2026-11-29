@@ -18,6 +18,7 @@ PitchCraftAudioProcessor::PitchCraftAudioProcessor()
     gridSubdivParam    = apvts.getRawParameterValue ("gridSubdiv");
     retuneSpeedParam   = apvts.getRawParameterValue ("retuneSpeed");
     globalPitchParam   = apvts.getRawParameterValue ("globalPitch");
+    globalDriftParam   = apvts.getRawParameterValue ("globalDrift");
     globalVibratoParam = apvts.getRawParameterValue ("globalVibrato");
     globalFormantParam = apvts.getRawParameterValue ("globalFormant");
     mixParam           = apvts.getRawParameterValue ("mix");
@@ -69,6 +70,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout PitchCraftAudioProcessor::cr
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID ("globalPitch", 1), "Global Pitch",
         juce::NormalisableRange<float> (-12.0f, 12.0f, 0.05f), 0.0f));
+
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID ("globalDrift", 1), "Global Drift",
+        juce::NormalisableRange<float> (0.0f, 100.0f, 1.0f), 100.0f));
 
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID ("globalVibrato", 1), "Global Vibrato",
@@ -154,6 +159,7 @@ void PitchCraftAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, j
     const auto scale = static_cast<pitchcraft::ScaleType> (static_cast<int> (scaleParam->load (std::memory_order_relaxed)));
     const float retuneMs = retuneSpeedParam->load (std::memory_order_relaxed);
     const float globalPitch = globalPitchParam->load (std::memory_order_relaxed);
+    const float globalDrift = globalDriftParam->load (std::memory_order_relaxed) * 0.01f;
     const float globalVib = globalVibratoParam->load (std::memory_order_relaxed) * 0.01f;
     const float globalFormant = globalFormantParam->load (std::memory_order_relaxed);
     const float mix = juce::jlimit (0.0f, 1.0f, mixParam->load (std::memory_order_relaxed) * 0.01f);
@@ -219,7 +225,7 @@ void PitchCraftAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, j
             dryScratchBuffer.copyFrom (ch, 0, buffer, ch, 0, numSamples);
 
         liveVocoder.processLiveBlock (buffer, numSamples, rootKey, scale,
-                                      retuneMs, globalPitch, globalVib, globalFormant);
+                                      retuneMs, globalPitch, globalDrift, globalVib, globalFormant);
 
         for (int ch = 0; ch < buffer.getNumChannels(); ++ch)
         {
@@ -269,7 +275,7 @@ void PitchCraftAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, j
     {
         gridVocoder.renderGridBlock (*audioRef, *snapRef, auditionCursor,
                                      false, 0, totalEdit,
-                                     globalPitch, globalVib, globalFormant,
+                                     globalPitch, globalDrift, globalVib, globalFormant,
                                      gridScratchBuffer, numSamples);
 
         if (auditionCursor >= auditionStopAt)
@@ -286,7 +292,7 @@ void PitchCraftAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, j
 
         gridVocoder.renderGridBlock (*audioRef, *snapRef, cursor,
                                      loopOn, lStart, lEnd,
-                                     globalPitch, globalVib, globalFormant,
+                                     globalPitch, globalDrift, globalVib, globalFormant,
                                      gridScratchBuffer, numSamples);
 
         if (! syncActive)
@@ -538,6 +544,7 @@ bool PitchCraftAudioProcessor::exportRenderedWav (const juce::File& destFile)
     const double sr = sourceSampleRate.load (std::memory_order_relaxed);
     const int64_t totalOut = snapRef->timeMap.empty() ? snapRef->totalSamples : snapRef->timeMap.back().editEnd;
     const float globalPitch = globalPitchParam->load (std::memory_order_relaxed);
+    const float globalDrift = globalDriftParam->load (std::memory_order_relaxed) * 0.01f;
     const float globalVib = globalVibratoParam->load (std::memory_order_relaxed) * 0.01f;
     const float globalFormant = globalFormantParam->load (std::memory_order_relaxed);
     const float outGain = juce::Decibels::decibelsToGain (outputGainParam->load (std::memory_order_relaxed));
@@ -569,7 +576,7 @@ bool PitchCraftAudioProcessor::exportRenderedWav (const juce::File& destFile)
         blockBuf.clear();
         offlineEngine.renderGridBlock (*audioRef, *snapRef, cursor,
                                        false, 0, totalOut,
-                                       globalPitch, globalVib, globalFormant,
+                                       globalPitch, globalDrift, globalVib, globalFormant,
                                        blockBuf, todo);
         blockBuf.applyGain (0, todo, outGain);
         writer->writeFromAudioSampleBuffer (blockBuf, 0, todo);
@@ -590,6 +597,12 @@ void PitchCraftAudioProcessor::snapAllToSelectedScale (bool selectedOnly)
     const int root = static_cast<int> (rootKeyParam->load (std::memory_order_relaxed));
     const auto sc = static_cast<pitchcraft::ScaleType> (static_cast<int> (scaleParam->load (std::memory_order_relaxed)));
     project.snapNotesToScale (root, sc, 1.0f, selectedOnly);
+    commitProjectChanges();
+}
+
+void PitchCraftAudioProcessor::tightenPitchDrift (float targetDriftScale, bool selectedOnly)
+{
+    project.tightenPitchDrift (targetDriftScale, selectedOnly);
     commitProjectChanges();
 }
 

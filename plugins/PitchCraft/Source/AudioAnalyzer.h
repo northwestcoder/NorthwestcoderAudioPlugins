@@ -245,6 +245,10 @@ public:
         // 3) Segment frames into individual NoteBlobs
         segmentNotes (res);
 
+        // 3b) Separate slow pitch drift from vibrato per note
+        for (const auto& n : res.notes)
+            computeSlowTrendForNote (res.frames, n, sampleRate, kHopSize);
+
         // 4) Auto-detect key
         std::array<double, 12> hist {};
         for (const auto& n : res.notes)

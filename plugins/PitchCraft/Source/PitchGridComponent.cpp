@@ -635,6 +635,7 @@ void PitchGridComponent::drawNoteBlobs (juce::Graphics& g, juce::Rectangle<float
     const auto& notes = processor.getProject().notes;
     const double sr = std::max (1.0, processor.getLoadedSampleRate());
     const float laneH = area.getHeight() / std::max (1.0f, viewMidiSpan);
+    const float globalDriftScale = processor.getAPVTS().getRawParameterValue ("globalDrift")->load (std::memory_order_relaxed) * 0.01f;
     const float globalVibScale = processor.getAPVTS().getRawParameterValue ("globalVibrato")->load (std::memory_order_relaxed) * 0.01f;
     const float globalPitch = processor.getAPVTS().getRawParameterValue ("globalPitch")->load (std::memory_order_relaxed);
     const float globalFormant = processor.getAPVTS().getRawParameterValue ("globalFormant")->load (std::memory_order_relaxed);
@@ -700,17 +701,20 @@ void PitchGridComponent::drawNoteBlobs (juce::Graphics& g, juce::Rectangle<float
         g.setColour (n.selected ? juce::Colour (0xffffffff) : baseCol.withAlpha (0.85f));
         g.drawRoundedRectangle (bounds, corner, n.selected ? 1.8f : 1.1f);
 
-        // 5) Center line & Live Pitch/Vibrato curve inside the blob
-        const float effVib = juce::jlimit (0.0f, 2.0f, n.vibratoScale * globalVibScale);
-        if (n.visualPitchCurve.size() >= 2 && bounds.getWidth() > 5.0f)
+        // 5) Center line & Live Pitch (Drift + Vibrato) curve inside the blob
+        const float effDrift = juce::jlimit (0.0f, 1.0f, n.pitchDriftScale * globalDriftScale);
+        const float effVib   = juce::jlimit (0.0f, 2.0f, n.vibratoScale * globalVibScale);
+        if (n.visualDriftCurve.size() >= 2 && n.visualVibCurve.size() == n.visualDriftCurve.size() && bounds.getWidth() > 5.0f)
         {
             juce::Path pitchPath;
-            const int pts = static_cast<int> (n.visualPitchCurve.size());
+            const int pts = static_cast<int> (n.visualDriftCurve.size());
             const float centerMidi = n.getTargetCenterMidi() + globalPitch;
             for (int p = 0; p < pts; ++p)
             {
                 const float px = bounds.getX() + (static_cast<float> (p) / static_cast<float> (pts - 1)) * bounds.getWidth();
-                const float mVal = centerMidi + n.visualPitchCurve[static_cast<size_t> (p)] * effVib;
+                const float mVal = centerMidi
+                                 + n.visualDriftCurve[static_cast<size_t> (p)] * effDrift
+                                 + n.visualVibCurve[static_cast<size_t> (p)] * effVib;
                 const float py = midiToY (mVal);
                 if (p == 0)
                     pitchPath.startNewSubPath (px, py);
@@ -837,16 +841,16 @@ void PitchGridComponent::drawGuideOverlay (juce::Graphics& g, juce::Rectangle<fl
                  "- TRANSFER: Click TRANSFER, play your DAW track, click STOP REC to analyze.\n"
                  "- EXPORT: Bounce your edited GRID track directly to 24-bit WAV.");
 
-    drawSection (leftCol, "3. MACROS: SCALE SNAP & VIBRATO",
+    drawSection (leftCol, "3. MACROS: SCALE, DRIFT & VIBRATO",
                  "- AUTO KEY: Analyzes notes and picks the best matching Key & Scale.\n"
-                 "- SNAP TO SCALE: Snaps selected notes (or all notes) into the chosen scale.\n"
-                 "- REMOVE VIBRATO: Flattens pitch wobble to 0% on selected or all notes.\n"
-                 "- QUANTIZE TIME: Snaps note starts to the current BPM & Grid subdivision.");
+                 "- SNAP SCALE: Snaps selected notes (or all notes) into the chosen scale.\n"
+                 "- TIGHTEN DRIFT: Evens out slow pitch sag while keeping natural vibrato!\n"
+                 "- NO VIBRATO / QUANTIZE: Flattens vibrato (0%) or aligns note starts to grid.");
 
     drawSection (rightCol, "4. EDIT TOOLS (KEYS 1 - 5)",
                  "- 1 PITCH: Drag vertically to shift pitch (hold Shift for fine cents).\n"
                  "- 2 TIMING: Drag body to move note, or drag left/right edges to stretch.\n"
-                 "- 3 VIBRATO: Drag vertically to scale vibrato (0% flat to 200%).\n"
+                 "- 3 VIBRATO: Drag vertically for vibrato (0%-200%), Shift+Drag for Pitch Drift.\n"
                  "- 4 FORMANT: Lower = Darker (blue), Higher = Shrill (magenta).\n"
                  "- 5 SPLIT / MERGE: Click inside a blob to split; select adjacent & MERGE.");
 
@@ -886,6 +890,7 @@ void PitchGridComponent::mouseMove (const juce::MouseEvent& e)
         if (onHoverInfoChanged)
         {
             juce::String info = pitchcraft::midiToNoteName (n.getTargetCenterMidi(), true)
+                              + "  |  Drift: " + juce::String (static_cast<int> (std::round (n.pitchDriftScale * 100.0f))) + "%"
                               + "  |  Vib: " + juce::String (static_cast<int> (std::round (n.vibratoScale * 100.0f))) + "%"
                               + "  |  Formant: " + juce::String (n.formantShiftSt, 1) + " st";
             onHoverInfoChanged (info);
@@ -1007,7 +1012,7 @@ void PitchGridComponent::mouseDown (const juce::MouseEvent& e)
         const auto& n = proj.notes[static_cast<size_t> (i)];
         if (n.selected)
         {
-            dragBackups.push_back ({ i, n.pitchOffsetSt, n.vibratoScale, n.formantShiftSt,
+            dragBackups.push_back ({ i, n.pitchOffsetSt, n.pitchDriftScale, n.vibratoScale, n.formantShiftSt,
                                      n.editStartSample, n.editEndSample });
         }
     }
@@ -1018,6 +1023,8 @@ void PitchGridComponent::mouseDown (const juce::MouseEvent& e)
         dragKind = DragKind::NoteTimingRight;
     else if (activeTool == EditTool::Timing || (activeTool == EditTool::Pitch && e.mods.isAltDown()))
         dragKind = DragKind::NoteTimingMove;
+    else if (activeTool == EditTool::Vibrato && e.mods.isShiftDown())
+        dragKind = DragKind::NoteDrift;
     else if (activeTool == EditTool::Vibrato)
         dragKind = DragKind::NoteVibrato;
     else if (activeTool == EditTool::Formant)
@@ -1099,6 +1106,12 @@ void PitchGridComponent::mouseDrag (const juce::MouseEvent& e)
                 n.pitchOffsetSt = juce::jlimit (-24.0f, 24.0f, snapped - n.detectedMidi);
             }
         }
+    }
+    else if (dragKind == DragKind::NoteDrift)
+    {
+        const float deltaDrift = dy / 90.0f;
+        for (const auto& b : dragBackups)
+            proj.notes[static_cast<size_t> (b.index)].pitchDriftScale = juce::jlimit (0.0f, 1.0f, b.pitchDriftScale + deltaDrift);
     }
     else if (dragKind == DragKind::NoteVibrato)
     {

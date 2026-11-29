@@ -1,7 +1,7 @@
 ; Inno Setup script for NorthwestcoderAudioPlugins (Windows VST3 + Standalone)
 
 #define MyAppName "NorthwestcoderAudioPlugins"
-#define MyAppVersion "1.0.0"
+#define MyAppVersion "1.1.0"
 #define MyAppPublisher "NorthwestcoderAudioPlugins"
 #define MyAppURL "https://github.com/northwestcoder/NorthwestcoderAudioPlugins"
 
@@ -41,4 +41,5 @@ Name: "{group}\Arpeggiator in the Style of"; Filename: "{app}\Arpeggiator in the
 Name: "{group}\DayInTheLife"; Filename: "{app}\DayInTheLife.exe"; Components: standalone
 Name: "{group}\DopplerSpace"; Filename: "{app}\DopplerSpace.exe"; Components: standalone
 Name: "{group}\PitchCraft"; Filename: "{app}\PitchCraft.exe"; Components: standalone
+Name: "{group}\Syrinx"; Filename: "{app}\Syrinx.exe"; Components: standalone
 Name: "{group}\Uninstall {#MyAppName}"; Filename: "{uninstallexe}"

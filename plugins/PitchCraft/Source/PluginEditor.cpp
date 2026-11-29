@@ -227,6 +227,18 @@ PitchCraftAudioProcessorEditor::PitchCraftAudioProcessorEditor (PitchCraftAudioP
         pitchGrid.repaint();
     };
 
+    addAndMakeVisible (tightenDriftBtn);
+    tightenDriftBtn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff1c2d4a));
+    tightenDriftBtn.onClick = [this]
+    {
+        bool anySel = false;
+        for (const auto& n : audioProcessor.getProject().notes)
+            if (n.selected) { anySel = true; break; }
+        audioProcessor.tightenPitchDrift (0.0f, anySel);
+        refreshInspectorFromSelection();
+        pitchGrid.repaint();
+    };
+
     addAndMakeVisible (removeVibBtn);
     removeVibBtn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff312445));
     removeVibBtn.onClick = [this]
@@ -348,6 +360,17 @@ PitchCraftAudioProcessorEditor::PitchCraftAudioProcessorEditor (PitchCraftAudioP
         pitchGrid.repaint();
     };
 
+    configureNoteSlider (noteDriftSlider, noteDriftLabel, "PITCH DRIFT", "%");
+    noteDriftSlider.setRange (0.0, 100.0, 1.0);
+    noteDriftSlider.onValueChange = [this]
+    {
+        if (updatingInspector) return;
+        const float val = static_cast<float> (noteDriftSlider.getValue()) * 0.01f;
+        audioProcessor.getProject().setSelectedDrift (val);
+        audioProcessor.commitProjectChanges();
+        pitchGrid.repaint();
+    };
+
     configureNoteSlider (noteVibratoSlider, noteVibratoLabel, "NOTE VIBRATO", "%");
     noteVibratoSlider.setRange (0.0, 200.0, 1.0);
     noteVibratoSlider.onValueChange = [this]
@@ -382,12 +405,13 @@ PitchCraftAudioProcessorEditor::PitchCraftAudioProcessorEditor (PitchCraftAudioP
     // --- Global Hybrid Knobs ---
     configureKnob (retuneSpeedSlider,   retuneSpeedLabel,   "RETUNE",   juce::Colour (0xffffb84d));
     configureKnob (globalPitchSlider,   globalPitchLabel,   "PITCH",    juce::Colour (0xff20d3c2));
+    configureKnob (globalDriftSlider,   globalDriftLabel,   "DRIFT",    juce::Colour (0xff5ca9ff));
     configureKnob (globalVibratoSlider, globalVibratoLabel, "VIBRATO",  juce::Colour (0xff9b72ff));
     configureKnob (globalFormantSlider, globalFormantLabel, "FORMANT",  juce::Colour (0xffff5c93));
     configureKnob (mixSlider,           mixLabel,           "MIX",      juce::Colour (0xff4ea8ff));
     configureKnob (outputGainSlider,    outputGainLabel,    "OUTPUT",   juce::Colour (0xff7ee081));
 
-    for (auto* lbl : { &retuneSpeedVal, &globalPitchVal, &globalVibratoVal, &globalFormantVal, &mixVal, &outputGainVal })
+    for (auto* lbl : { &retuneSpeedVal, &globalPitchVal, &globalDriftVal, &globalVibratoVal, &globalFormantVal, &mixVal, &outputGainVal })
     {
         addAndMakeVisible (*lbl);
         lbl->setJustificationType (juce::Justification::centred);
@@ -397,6 +421,7 @@ PitchCraftAudioProcessorEditor::PitchCraftAudioProcessorEditor (PitchCraftAudioP
 
     retuneAttachment        = std::make_unique<SliderAttachment> (apvts, "retuneSpeed",   retuneSpeedSlider);
     globalPitchAttachment   = std::make_unique<SliderAttachment> (apvts, "globalPitch",   globalPitchSlider);
+    globalDriftAttachment   = std::make_unique<SliderAttachment> (apvts, "globalDrift",   globalDriftSlider);
     globalVibAttachment     = std::make_unique<SliderAttachment> (apvts, "globalVibrato", globalVibratoSlider);
     globalFormantAttachment = std::make_unique<SliderAttachment> (apvts, "globalFormant", globalFormantSlider);
     mixAttachment           = std::make_unique<SliderAttachment> (apvts, "mix",           mixSlider);
@@ -479,6 +504,7 @@ void PitchCraftAudioProcessorEditor::refreshInspectorFromSelection()
 
     const bool hasSel = (count > 0 && firstSel != nullptr);
     notePitchSlider.setEnabled (hasSel);
+    noteDriftSlider.setEnabled (hasSel);
     noteVibratoSlider.setEnabled (hasSel);
     noteFormantSlider.setEnabled (hasSel);
     resetNoteBtn.setEnabled (hasSel);
@@ -490,6 +516,7 @@ void PitchCraftAudioProcessorEditor::refreshInspectorFromSelection()
             : ("Selected: " + juce::String (count) + " notes");
         selectionSummaryLabel.setText (summary, juce::dontSendNotification);
         notePitchSlider.setValue (firstSel->pitchOffsetSt, juce::dontSendNotification);
+        noteDriftSlider.setValue (firstSel->pitchDriftScale * 100.0f, juce::dontSendNotification);
         noteVibratoSlider.setValue (firstSel->vibratoScale * 100.0f, juce::dontSendNotification);
         noteFormantSlider.setValue (firstSel->formantShiftSt, juce::dontSendNotification);
     }
@@ -502,6 +529,7 @@ void PitchCraftAudioProcessorEditor::refreshInspectorFromSelection()
                 : "No note selected (click a note blob or drag to select)",
             juce::dontSendNotification);
         notePitchSlider.setValue (0.0, juce::dontSendNotification);
+        noteDriftSlider.setValue (100.0, juce::dontSendNotification);
         noteVibratoSlider.setValue (100.0, juce::dontSendNotification);
         noteFormantSlider.setValue (0.0, juce::dontSendNotification);
     }
@@ -558,6 +586,7 @@ void PitchCraftAudioProcessorEditor::timerCallback()
 
     retuneSpeedVal.setText   (juce::String (retuneSpeedSlider.getValue(), 0) + " ms", juce::dontSendNotification);
     globalPitchVal.setText   (juce::String (globalPitchSlider.getValue(), 1) + " st", juce::dontSendNotification);
+    globalDriftVal.setText   (juce::String (globalDriftSlider.getValue(), 0) + "%", juce::dontSendNotification);
     globalVibratoVal.setText (juce::String (globalVibratoSlider.getValue(), 0) + "%", juce::dontSendNotification);
     const float gf = static_cast<float> (globalFormantSlider.getValue());
     globalFormantVal.setText (juce::String (gf, 1) + (gf < -0.5f ? " Dark" : (gf > 0.5f ? " Shrill" : " st")),
@@ -594,7 +623,7 @@ void PitchCraftAudioProcessorEditor::paint (juce::Graphics& g)
     g.fillRect (0, botY, getWidth(), 104);
     g.setColour (juce::Colour (0xff253145));
     g.drawHorizontalLine (botY, 0.0f, static_cast<float> (getWidth()));
-    g.drawVerticalLine (getWidth() - 456, static_cast<float> (botY + 6), static_cast<float> (getHeight() - 6));
+    g.drawVerticalLine (getWidth() - 506, static_cast<float> (botY + 6), static_cast<float> (getHeight() - 6));
 }
 
 void PitchCraftAudioProcessorEditor::resized()
@@ -637,28 +666,29 @@ void PitchCraftAudioProcessorEditor::resized()
     // --- Row 2 (y = 49..75): Key/Scale | Macros | Tools | Undo/Zoom ---
     x = 10;
     const int y2 = 49;
-    keyBox.setBounds       (x, y2, 52, bh); x += 55;
-    scaleBox.setBounds     (x, y2, 112, bh); x += 116;
-    detectKeyBtn.setBounds (x, y2, 68, bh); x += 74;
+    keyBox.setBounds       (x, y2, 48, bh); x += 51;
+    scaleBox.setBounds     (x, y2, 108, bh); x += 111;
+    detectKeyBtn.setBounds (x, y2, 64, bh); x += 68;
 
-    snapScaleBtn.setBounds (x, y2, 98, bh); x += 101;
-    removeVibBtn.setBounds (x, y2, 108, bh); x += 111;
-    quantizeBtn.setBounds  (x, y2, 94, bh); x += 102;
+    snapScaleBtn.setBounds    (x, y2, 86, bh); x += 89;
+    tightenDriftBtn.setBounds (x, y2, 98, bh); x += 101;
+    removeVibBtn.setBounds    (x, y2, 86, bh); x += 89;
+    quantizeBtn.setBounds     (x, y2, 76, bh); x += 82;
 
-    toolPitchBtn.setBounds   (x, y2, 52, bh); x += 54;
-    toolTimingBtn.setBounds  (x, y2, 56, bh); x += 58;
-    toolVibBtn.setBounds     (x, y2, 60, bh); x += 62;
-    toolFormantBtn.setBounds (x, y2, 68, bh); x += 70;
-    toolSplitBtn.setBounds   (x, y2, 48, bh); x += 50;
-    mergeBtn.setBounds       (x, y2, 54, bh);
+    toolPitchBtn.setBounds   (x, y2, 48, bh); x += 50;
+    toolTimingBtn.setBounds  (x, y2, 54, bh); x += 56;
+    toolVibBtn.setBounds     (x, y2, 58, bh); x += 60;
+    toolFormantBtn.setBounds (x, y2, 64, bh); x += 66;
+    toolSplitBtn.setBounds   (x, y2, 46, bh); x += 48;
+    mergeBtn.setBounds       (x, y2, 52, bh);
 
     int rx2 = w - 10;
-    fitViewBtn.setBounds (rx2 - 38, y2, 38, bh); rx2 -= 42;
-    zoomInBtn.setBounds  (rx2 - 26, y2, 26, bh); rx2 -= 28;
-    zoomOutBtn.setBounds (rx2 - 26, y2, 26, bh); rx2 -= 34;
-    resetAllBtn.setBounds (rx2 - 48, y2, 48, bh); rx2 -= 52;
-    redoBtn.setBounds    (rx2 - 46, y2, 46, bh); rx2 -= 48;
-    undoBtn.setBounds    (rx2 - 46, y2, 46, bh);
+    fitViewBtn.setBounds (rx2 - 36, y2, 36, bh); rx2 -= 39;
+    zoomInBtn.setBounds  (rx2 - 24, y2, 24, bh); rx2 -= 26;
+    zoomOutBtn.setBounds (rx2 - 24, y2, 24, bh); rx2 -= 30;
+    resetAllBtn.setBounds (rx2 - 46, y2, 46, bh); rx2 -= 49;
+    redoBtn.setBounds    (rx2 - 42, y2, 42, bh); rx2 -= 44;
+    undoBtn.setBounds    (rx2 - 42, y2, 42, bh);
 
     // --- Main Pitch Grid ---
     const int botH = 104;
@@ -666,40 +696,42 @@ void PitchCraftAudioProcessorEditor::resized()
 
     // --- Bottom Panel: Left Note Inspector | Right Global Hybrid Knobs ---
     const int botY = h - botH;
-    const int rightPanelW = 450;
+    const int rightPanelW = 500;
     const int leftW = w - rightPanelW - 16;
 
     selectionSummaryLabel.setBounds (12, botY + 8, leftW / 2, 20);
-    hoverInfoLabel.setBounds (12 + leftW / 2, botY + 8, leftW / 2 - 100, 20);
-    resetNoteBtn.setBounds (leftW - 92, botY + 6, 92, 22);
+    hoverInfoLabel.setBounds (12 + leftW / 2, botY + 8, leftW / 2 - 96, 20);
+    resetNoteBtn.setBounds (leftW - 88, botY + 6, 88, 22);
 
-    const int colW = (leftW - 24) / 3;
+    const int colW = (leftW - 36) / 4;
     auto placeNoteCtrl = [&] (int idx, juce::Label& lbl, juce::Slider& s)
     {
         const int cx = 12 + idx * (colW + 10);
         lbl.setBounds (cx, botY + 34, colW, 18);
         s.setBounds   (cx, botY + 54, colW, 32);
     };
-    placeNoteCtrl (0, notePitchLabel, notePitchSlider);
-    placeNoteCtrl (1, noteVibratoLabel, noteVibratoSlider);
-    placeNoteCtrl (2, noteFormantLabel, noteFormantSlider);
+    placeNoteCtrl (0, notePitchLabel,   notePitchSlider);
+    placeNoteCtrl (1, noteDriftLabel,   noteDriftSlider);
+    placeNoteCtrl (2, noteVibratoLabel, noteVibratoSlider);
+    placeNoteCtrl (3, noteFormantLabel, noteFormantSlider);
 
-    // 6 Global Knobs on right
+    // 7 Global Knobs on right
     const int knobStartX = w - rightPanelW + 6;
-    const int knobW = (rightPanelW - 12) / 6;
+    const int knobW = (rightPanelW - 12) / 7;
     auto placeKnob = [&] (int idx, juce::Slider& s, juce::Label& lbl, juce::Label& val)
     {
         const int kx = knobStartX + idx * knobW;
         lbl.setBounds (kx, botY + 6, knobW, 16);
-        s.setBounds   (kx + (knobW - 56) / 2, botY + 23, 56, 56);
+        s.setBounds   (kx + (knobW - 54) / 2, botY + 23, 54, 54);
         val.setBounds (kx, botY + 81, knobW, 16);
     };
     placeKnob (0, retuneSpeedSlider,   retuneSpeedLabel,   retuneSpeedVal);
     placeKnob (1, globalPitchSlider,   globalPitchLabel,   globalPitchVal);
-    placeKnob (2, globalVibratoSlider, globalVibratoLabel, globalVibratoVal);
-    placeKnob (3, globalFormantSlider, globalFormantLabel, globalFormantVal);
-    placeKnob (4, mixSlider,           mixLabel,           mixVal);
-    placeKnob (5, outputGainSlider,    outputGainLabel,    outputGainVal);
+    placeKnob (2, globalDriftSlider,   globalDriftLabel,   globalDriftVal);
+    placeKnob (3, globalVibratoSlider, globalVibratoLabel, globalVibratoVal);
+    placeKnob (4, globalFormantSlider, globalFormantLabel, globalFormantVal);
+    placeKnob (5, mixSlider,           mixLabel,           mixVal);
+    placeKnob (6, outputGainSlider,    outputGainLabel,    outputGainVal);
 }
 
 bool PitchCraftAudioProcessorEditor::keyPressed (const juce::KeyPress& key)

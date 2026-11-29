@@ -15,10 +15,14 @@ namespace pitchcraft
 {
 
 /**
-    Stereo Formant-Preserving Phase Vocoder Engine.
-    - Identity Phase Locking (peak-based harmonic phase propagation)
-    - Pitch-adaptive Cepstral Spectral Envelope separation for independent Formant & Pitch
-    - Supports both time-warped GRID playback (Melodyne mode) and real-time LIVE Auto-Tune mode.
+    Stereo Melodyne-Inspired Phase Vocoder Engine:
+    1. Transient Detection & Phase Reset (keeps plosives/consonants crisp, prevents 42ms FFT smearing).
+    2. Intra-Frame Harmonic vs. Breath/Sibilance Separation (harmonic peaks shift pitch; broadband
+       breath/aspiration & sibilance stay unpitched at their original frequencies — no chirpy noise).
+    3. True-Envelope Iterative Cepstral Formant Tracking (4-iteration Roebel true envelope rides across
+       harmonic peaks instead of sagging into valleys, preserving natural throat/chest resonance).
+    4. Independent Pitch Drift & Vibrato modulation per note and globally.
+    5. Supports both time-warped GRID playback and real-time LIVE Auto-Tune mode.
 */
 class PhaseVocoderEngine
 {
@@ -26,7 +30,7 @@ public:
     static constexpr int kFftOrder = 11;              // 2048
     static constexpr int kFftSize  = 1 << kFftOrder;  // 2048
     static constexpr int kNumBins  = kFftSize / 2 + 1;
-    static constexpr int kHopSyn   = 256;             // 8x overlap -> smooth, low latency
+    static constexpr int kHopSyn   = 256;             // 8x overlap
     static constexpr int kRefDelta = 128;             // Analysis delta for instantaneous freq
     static constexpr float kPi     = 3.14159265358979323846f;
     static constexpr float kTwoPi  = 6.28318530717958647692f;
@@ -49,14 +53,20 @@ public:
             outSpec[ch].assign (kFftSize * 2, 0.0f);
             magB[ch].assign (kNumBins, 0.0f);
             phaseB[ch].assign (kNumBins, 0.0f);
+            excHarm[ch].assign (kNumBins, 0.0f);
+            noiseMag[ch].assign (kNumBins, 0.0f);
         }
 
-        outMag.assign (kNumBins, 0.0f);
+        magMid.assign (kNumBins, 0.0f);
+        harmMask.assign (kNumBins, 1.0f);
+        logSpecOrig.assign (kNumBins, 0.0f);
+        logSpecWork.assign (kNumBins, 0.0f);
+        outHarmMag.assign (kNumBins, 0.0f);
         instFreq.assign (kNumBins, 0.0f);
         synPhase.assign (kNumBins, 0.0f);
+        nextSynPhase.assign (kNumBins, 0.0f);
         cepstrumBuf.assign (kFftSize * 2, 0.0f);
         envBuf.assign (kNumBins, 1.0f);
-        excBuf.assign (kNumBins, 0.0f);
         peakBinForBin.assign (kNumBins, 0);
         isPeak.assign (kNumBins, 0);
 
@@ -92,6 +102,7 @@ public:
         liveSlowMidi = 0.0f;
         liveVoiced = false;
         wasTransparent = true;
+        transientCooldown = 0;
     }
 
     /**
@@ -105,6 +116,7 @@ public:
                           int64_t loopStartSample,
                           int64_t loopEndSample,
                           float globalPitchSt,
+                          float globalDriftScale,
                           float globalVibratoScale,
                           float globalFormantSt,
                           juce::AudioBuffer<float>& destBuffer,
@@ -134,7 +146,6 @@ public:
 
             if (hopAccum <= 0)
             {
-                // Query time map & per-note parameters at editSampleCursor
                 double origPos = 0.0;
                 float targetPitchRatio = 1.0f;
                 float targetFormantRatio = 1.0f;
@@ -142,10 +153,10 @@ public:
                 float activeF0Hz = 180.0f;
                 bool isVoiced = false;
 
-                queryGridAt (snapshot, editSampleCursor, globalPitchSt, globalVibratoScale, globalFormantSt,
+                queryGridAt (snapshot, editSampleCursor,
+                             globalPitchSt, globalDriftScale, globalVibratoScale, globalFormantSt,
                              origPos, targetPitchRatio, targetFormantRatio, timeStretchRatio, activeF0Hz, isVoiced);
 
-                // Smooth pitch/formant transitions across adjacent frames
                 smoothedPitchRatio   += 0.55f * (targetPitchRatio - smoothedPitchRatio);
                 smoothedFormantRatio += 0.55f * (targetFormantRatio - smoothedFormantRatio);
 
@@ -157,7 +168,6 @@ public:
                 }
                 else
                 {
-                    // Outside audio range: clear frame
                     wasTransparent = true;
                 }
 
@@ -191,6 +201,7 @@ public:
                            ScaleType scale,
                            float retuneSpeedMs,
                            float globalPitchSt,
+                           float globalDriftScale,
                            float globalVibratoScale,
                            float globalFormantSt)
     {
@@ -216,7 +227,6 @@ public:
             {
                 liveHopAccum = 0;
 
-                // Extract mono window ending at liveWritePos for YIN
                 const int startIdx = liveWritePos - kFftSize;
                 for (int n = 0; n < kFftSize; ++n)
                 {
@@ -250,13 +260,14 @@ public:
 
                     const int snapped = snapMidiToScale (liveSlowMidi, rootKey, scale);
                     const float targetCenter = static_cast<float> (snapped) + globalPitchSt;
-                    const float vibDev = (midi - liveSlowMidi) * globalVibratoScale;
+                    const float driftDev = (liveSlowMidi - static_cast<float> (snapped)) * globalDriftScale;
+                    const float vibDev   = (midi - liveSlowMidi) * globalVibratoScale;
 
                     const double hopSec = static_cast<double> (kHopSyn) / sampleRate;
                     const double tauSec = std::max (0.001, static_cast<double> (retuneSpeedMs) * 0.001);
                     const float alpha = 1.0f - static_cast<float> (std::exp (-hopSec / tauSec));
 
-                    const float desired = targetCenter + vibDev;
+                    const float desired = targetCenter + driftDev + vibDev;
                     if (liveCorrectedMidi <= 1.0f)
                         liveCorrectedMidi = desired;
                     else
@@ -313,7 +324,7 @@ private:
     }
 
     void queryGridAt (const EngineSnapshot& snap, int64_t editSample,
-                      float globalPitchSt, float globalVibratoScale, float globalFormantSt,
+                      float globalPitchSt, float globalDriftScale, float globalVibratoScale, float globalFormantSt,
                       double& outOrigPos, float& outPitchRatio, float& outFormantRatio,
                       float& outTimeRatio, float& outF0Hz, bool& outVoiced) const noexcept
     {
@@ -327,7 +338,6 @@ private:
         const auto& map = snap.timeMap;
         if (map.empty()) return;
 
-        // Binary search for segment containing editSample
         auto it = std::upper_bound (map.begin(), map.end(), editSample,
                                     [] (int64_t val, const TimeMapSegment& seg) { return val < seg.editEnd; });
         if (it == map.end())
@@ -347,12 +357,14 @@ private:
                                                static_cast<int> (std::llround (outOrigPos / static_cast<double> (std::max (1, snap.hopSize)))));
 
             float origMidi = note.detectedMidi;
+            float slowMidi = note.detectedMidi;
             if (! snap.frames.empty())
             {
                 const auto& fr = snap.frames[static_cast<size_t> (frameIdx)];
                 if (fr.voiced)
                 {
                     origMidi = fr.midiPitch;
+                    slowMidi = (fr.slowMidi > 1.0f) ? fr.slowMidi : fr.midiPitch;
                     outVoiced = true;
                     outF0Hz = midiToHz (origMidi);
                 }
@@ -360,9 +372,12 @@ private:
 
             if (outVoiced)
             {
-                const float vibScale = juce::jlimit (0.0f, 2.0f, note.vibratoScale * globalVibratoScale);
-                const float deviation = origMidi - note.detectedMidi;
-                const float desiredMidi = note.detectedMidi + note.pitchOffsetSt + globalPitchSt + deviation * vibScale;
+                const float driftScale = juce::jlimit (0.0f, 1.0f, note.pitchDriftScale * globalDriftScale);
+                const float vibScale   = juce::jlimit (0.0f, 2.0f, note.vibratoScale * globalVibratoScale);
+                const float drift = slowMidi - note.detectedMidi;
+                const float vib   = origMidi - slowMidi;
+                const float desiredMidi = note.detectedMidi + note.pitchOffsetSt + globalPitchSt
+                                        + drift * driftScale + vib * vibScale;
                 outPitchRatio = juce::jlimit (0.25f, 4.0f, std::pow (2.0f, (desiredMidi - origMidi) / 12.0f));
             }
 
@@ -371,7 +386,6 @@ private:
         }
         else
         {
-            // Unvoiced gap / silence / breath
             outVoiced = false;
             outPitchRatio = 1.0f;
             outFormantRatio = 1.0f;
@@ -431,6 +445,57 @@ private:
         synthesiseVocoderFrame (pitchRatio, formantRatio, 1.0f, f0Hz, isVoiced);
     }
 
+    /**
+        Roebel True-Envelope Iterative Cepstral Estimator (4 iterations).
+        Rides across harmonic peaks rather than sagging into inter-harmonic valleys.
+    */
+    void computeTrueEnvelope (const std::vector<float>& mag, int cepCutoff)
+    {
+        for (int k = 0; k < kNumBins; ++k)
+        {
+            const float lm = std::log (std::max (mag[static_cast<size_t> (k)], 1.0e-5f));
+            logSpecOrig[static_cast<size_t> (k)] = lm;
+            logSpecWork[static_cast<size_t> (k)] = lm;
+        }
+
+        static constexpr int kIterations = 4;
+        for (int it = 0; it < kIterations; ++it)
+        {
+            std::fill (cepstrumBuf.begin(), cepstrumBuf.end(), 0.0f);
+            for (int k = 0; k < kNumBins; ++k)
+            {
+                cepstrumBuf[static_cast<size_t> (2 * k)] = logSpecWork[static_cast<size_t> (k)];
+                cepstrumBuf[static_cast<size_t> (2 * k + 1)] = 0.0f;
+            }
+            fft.performRealOnlyInverseTransform (cepstrumBuf.data());
+
+            for (int q = 1; q < kFftSize; ++q)
+            {
+                const int dist = std::min (q, kFftSize - q);
+                if (dist >= cepCutoff)
+                {
+                    cepstrumBuf[static_cast<size_t> (q)] = 0.0f;
+                }
+                else
+                {
+                    const float w = 0.5f * (1.0f + std::cos (kPi * static_cast<float> (dist) / static_cast<float> (cepCutoff)));
+                    cepstrumBuf[static_cast<size_t> (q)] *= w;
+                }
+            }
+            std::fill (cepstrumBuf.begin() + kFftSize, cepstrumBuf.end(), 0.0f);
+            fft.performRealOnlyForwardTransform (cepstrumBuf.data(), true);
+
+            for (int k = 0; k < kNumBins; ++k)
+            {
+                const float smoothed = cepstrumBuf[static_cast<size_t> (2 * k)];
+                if (it + 1 < kIterations)
+                    logSpecWork[static_cast<size_t> (k)] = std::max (logSpecOrig[static_cast<size_t> (k)], smoothed);
+                else
+                    envBuf[static_cast<size_t> (k)] = std::exp (juce::jlimit (-14.0f, 14.0f, smoothed));
+            }
+        }
+    }
+
     void synthesiseVocoderFrame (float pitchRatio, float formantRatio, float timeRatio,
                                  float f0Hz, bool isVoiced)
     {
@@ -438,7 +503,6 @@ private:
                                   && std::abs (formantRatio - 1.0f) < 0.002f
                                   && std::abs (timeRatio - 1.0f) < 0.002f);
 
-        // If unedited and unity speed, overlap-add windowed frame directly for zero coloration!
         if (bypassFrame)
         {
             const int outMask = static_cast<int> (olaOut[0].size()) - 1;
@@ -452,6 +516,7 @@ private:
             }
             olaWritePos += kHopSyn;
             wasTransparent = true;
+            if (transientCooldown > 0) --transientCooldown;
             return;
         }
 
@@ -461,7 +526,9 @@ private:
             fft.performRealOnlyForwardTransform (specB[ch].data(), true);
         }
 
-        // Compute magnitudes, phases, and reference instantaneous frequency from Mid/L
+        // 1) Magnitudes, phases, instantaneous frequency, and high-frequency-weighted spectral flux (for transient detection)
+        double fluxNum = 0.0;
+        double fluxDen = 0.0;
         for (int k = 0; k < kNumBins; ++k)
         {
             const float r0 = specB[0][static_cast<size_t> (2 * k)];
@@ -469,35 +536,57 @@ private:
             const float r1 = specB[1][static_cast<size_t> (2 * k)];
             const float i1 = specB[1][static_cast<size_t> (2 * k + 1)];
 
-            magB[0][static_cast<size_t> (k)] = std::hypot (r0, i0);
-            magB[1][static_cast<size_t> (k)] = std::hypot (r1, i1);
+            const float m0 = std::hypot (r0, i0);
+            const float m1 = std::hypot (r1, i1);
+            magB[0][static_cast<size_t> (k)] = m0;
+            magB[1][static_cast<size_t> (k)] = m1;
+            magMid[static_cast<size_t> (k)] = 0.5f * (m0 + m1);
+
             phaseB[0][static_cast<size_t> (k)] = std::atan2 (i0, r0);
             phaseB[1][static_cast<size_t> (k)] = std::atan2 (i1, r1);
 
-            // Instantaneous frequency from frameA -> frameB (channel 0 reference)
             const float ar = specA[0][static_cast<size_t> (2 * k)];
             const float ai = specA[0][static_cast<size_t> (2 * k + 1)];
+            const float magA0 = std::hypot (ar, ai);
             const float phA = std::atan2 (ai, ar);
+
             const float expected = kTwoPi * static_cast<float> (k * kRefDelta) / static_cast<float> (kFftSize);
             const float dev = wrapPhase ((phaseB[0][static_cast<size_t> (k)] - phA) - expected);
             instFreq[static_cast<size_t> (k)] = (expected + dev) / static_cast<float> (kRefDelta);
+
+            const float hfW = (k > 24) ? 1.5f : 0.6f;
+            fluxNum += static_cast<double> (hfW * std::max (0.0f, m0 - magA0));
+            fluxDen += static_cast<double> (hfW * magA0);
         }
 
-        if (wasTransparent)
+        const bool isTransient = (transientCooldown <= 0)
+                                 && (fluxDen > 0.05)
+                                 && (fluxNum / (fluxDen + 1.0e-5) > 0.42);
+        if (isTransient)
+            transientCooldown = 4; // ~21 ms cooldown
+        else if (transientCooldown > 0)
+            --transientCooldown;
+
+        // On sharp attack transients, reset synthesis phase to exact input phase so plosives/consonants stay punchy!
+        if (wasTransparent || isTransient)
         {
             std::copy (phaseB[0].begin(), phaseB[0].end(), synPhase.begin());
             wasTransparent = false;
         }
 
-        // Peak detection on reference magnitude for Identity Phase Locking
+        // 2) True-Envelope Cepstral Spectral Envelope (shared across L/R for stereo stability)
+        const int cepCutoff = juce::jlimit (18, 72, static_cast<int> (0.65 * sampleRate / std::max (80.0f, f0Hz)));
+        computeTrueEnvelope (magMid, cepCutoff);
+
+        // 3) Spectral peak detection for Identity Phase Locking + Harmonic/Breath mask
         std::fill (isPeak.begin(), isPeak.end(), 0);
         for (int k = 2; k < kNumBins - 2; ++k)
         {
-            const float m = magB[0][static_cast<size_t> (k)];
-            if (m > magB[0][static_cast<size_t> (k - 1)]
-                && m >= magB[0][static_cast<size_t> (k + 1)]
-                && m > magB[0][static_cast<size_t> (k - 2)]
-                && m >= magB[0][static_cast<size_t> (k + 2)])
+            const float m = magMid[static_cast<size_t> (k)];
+            if (m > magMid[static_cast<size_t> (k - 1)]
+                && m >= magMid[static_cast<size_t> (k + 1)]
+                && m > magMid[static_cast<size_t> (k - 2)]
+                && m >= magMid[static_cast<size_t> (k + 2)])
             {
                 isPeak[static_cast<size_t> (k)] = 1;
             }
@@ -509,7 +598,6 @@ private:
                 lastPeak = k;
             peakBinForBin[static_cast<size_t> (k)] = lastPeak;
         }
-        // Refine nearest peak (choose closer of left vs right peak)
         int nextPeak = kNumBins - 1;
         for (int k = kNumBins - 1; k >= 0; --k)
         {
@@ -519,114 +607,110 @@ private:
                 peakBinForBin[static_cast<size_t> (k)] = nextPeak;
         }
 
-        // Advance reference synthesis phase via Identity Phase Locking
-        const float effPitch = isVoiced ? pitchRatio : 1.0f;
-        std::vector<float> nextSynPhase (kNumBins, 0.0f);
+        // Build per-bin Harmonic vs. Breath/Sibilance mask:
+        // Bins near prominent spectral peaks (< ~7.5 kHz) are harmonic; broadband air/sibilance stays unpitched!
+        const float binHz = static_cast<float> (sampleRate / static_cast<double> (kFftSize));
         for (int k = 0; k < kNumBins; ++k)
         {
-            if (isPeak[static_cast<size_t> (k)] || k == 0)
+            if (! isVoiced || isTransient)
             {
-                nextSynPhase[static_cast<size_t> (k)] = wrapPhase (
-                    synPhase[static_cast<size_t> (k)] + static_cast<float> (kHopSyn) * instFreq[static_cast<size_t> (k)] * effPitch);
+                harmMask[static_cast<size_t> (k)] = 0.0f;
+                continue;
             }
-        }
-        for (int k = 0; k < kNumBins; ++k)
-        {
-            const int p = peakBinForBin[static_cast<size_t> (k)];
-            if (! isPeak[static_cast<size_t> (k)] && k != 0)
-            {
-                const int mappedSrc = juce::jlimit (0, kNumBins - 1, static_cast<int> (std::round (static_cast<float> (k) / effPitch)));
-                const int pSrc = peakBinForBin[static_cast<size_t> (mappedSrc)];
-                nextSynPhase[static_cast<size_t> (k)] = wrapPhase (
-                    nextSynPhase[static_cast<size_t> (p)] + (phaseB[0][static_cast<size_t> (mappedSrc)] - phaseB[0][static_cast<size_t> (pSrc)]));
-            }
-        }
-        synPhase = std::move (nextSynPhase);
 
-        // Compute Cepstral Spectral Envelope & shift excitation + formant per channel
-        const int cepCutoff = juce::jlimit (20, 74, static_cast<int> (0.65 * sampleRate / std::max (80.0f, f0Hz)));
+            const int p = peakBinForBin[static_cast<size_t> (k)];
+            const int dist = std::abs (k - p);
+            const float peakProm = magMid[static_cast<size_t> (p)] / std::max (envBuf[static_cast<size_t> (p)], 1.0e-5f);
+            const float freq = static_cast<float> (k) * binHz;
+            const float hfTaper = juce::jlimit (0.0f, 1.0f, 1.0f - (freq - 4800.0f) / 3400.0f);
+            const float distW = (dist <= 2) ? 1.0f : ((dist == 3) ? 0.45f : 0.0f);
+            const float promW = juce::jlimit (0.0f, 1.0f, (peakProm - 0.65f) * 1.6f);
+
+            harmMask[static_cast<size_t> (k)] = distW * promW * hfTaper;
+        }
+
+        // 4) Advance synthesis phase via Identity Phase Locking (unless transient reset)
+        const float effPitch = (isVoiced && ! isTransient) ? pitchRatio : 1.0f;
+        if (! isTransient)
+        {
+            for (int k = 0; k < kNumBins; ++k)
+            {
+                if (isPeak[static_cast<size_t> (k)] || k == 0)
+                {
+                    nextSynPhase[static_cast<size_t> (k)] = wrapPhase (
+                        synPhase[static_cast<size_t> (k)] + static_cast<float> (kHopSyn) * instFreq[static_cast<size_t> (k)] * effPitch);
+                }
+            }
+            for (int k = 0; k < kNumBins; ++k)
+            {
+                const int p = peakBinForBin[static_cast<size_t> (k)];
+                if (! isPeak[static_cast<size_t> (k)] && k != 0)
+                {
+                    const int mappedSrc = juce::jlimit (0, kNumBins - 1, static_cast<int> (std::round (static_cast<float> (k) / effPitch)));
+                    const int pSrc = peakBinForBin[static_cast<size_t> (mappedSrc)];
+                    nextSynPhase[static_cast<size_t> (k)] = wrapPhase (
+                        nextSynPhase[static_cast<size_t> (p)] + (phaseB[0][static_cast<size_t> (mappedSrc)] - phaseB[0][static_cast<size_t> (pSrc)]));
+                }
+            }
+            synPhase = nextSynPhase;
+        }
+
+        // 5) Recombine Harmonic (pitch + formant shifted) + Unpitched Breath/Transient Residual per channel
+        const float effFormant = (isVoiced && ! isTransient)
+                                     ? formantRatio
+                                     : juce::jlimit (0.75f, 1.35f, 1.0f + (formantRatio - 1.0f) * 0.25f);
 
         for (size_t ch = 0; ch < 2; ++ch)
         {
             const auto& mag = magB[ch];
+            double origHarmEnergy = 0.0;
 
-            // 1) Log magnitude -> Real Cepstrum
-            std::fill (cepstrumBuf.begin(), cepstrumBuf.end(), 0.0f);
             for (int k = 0; k < kNumBins; ++k)
             {
-                cepstrumBuf[static_cast<size_t> (2 * k)] = std::log (std::max (mag[static_cast<size_t> (k)], 1.0e-5f));
-                cepstrumBuf[static_cast<size_t> (2 * k + 1)] = 0.0f;
-            }
-            fft.performRealOnlyInverseTransform (cepstrumBuf.data());
-
-            // 2) Raised-cosine low-quefrency lifter
-            for (int q = 1; q < kFftSize; ++q)
-            {
-                const int dist = std::min (q, kFftSize - q);
-                if (dist >= cepCutoff)
-                    cepstrumBuf[static_cast<size_t> (q)] = 0.0f;
-                else
-                {
-                    const float w = 0.5f * (1.0f + std::cos (kPi * static_cast<float> (dist) / static_cast<float> (cepCutoff)));
-                    cepstrumBuf[static_cast<size_t> (q)] *= w;
-                }
-            }
-            std::fill (cepstrumBuf.begin() + kFftSize, cepstrumBuf.end(), 0.0f);
-            fft.performRealOnlyForwardTransform (cepstrumBuf.data(), true);
-
-            double origEnergy = 0.0;
-            for (int k = 0; k < kNumBins; ++k)
-            {
-                const float logEnv = juce::jlimit (-14.0f, 14.0f, cepstrumBuf[static_cast<size_t> (2 * k)]);
-                const float e = std::exp (logEnv);
-                envBuf[static_cast<size_t> (k)] = e;
-                excBuf[static_cast<size_t> (k)] = mag[static_cast<size_t> (k)] / std::max (e, 1.0e-5f);
-                origEnergy += static_cast<double> (mag[static_cast<size_t> (k)]) * static_cast<double> (mag[static_cast<size_t> (k)]);
+                const float m = mag[static_cast<size_t> (k)];
+                const float hm = harmMask[static_cast<size_t> (k)];
+                const float hPart = m * hm;
+                excHarm[ch][static_cast<size_t> (k)] = hPart / std::max (envBuf[static_cast<size_t> (k)], 1.0e-5f);
+                noiseMag[ch][static_cast<size_t> (k)] = m * (1.0f - hm);
+                origHarmEnergy += static_cast<double> (hPart) * static_cast<double> (hPart);
             }
 
-            // 3) Recombine shifted excitation (effPitch) & shifted formant (formantRatio)
-            double newEnergy = 0.0;
-            const float effFormant = (isVoiced || std::abs (formantRatio - 1.0f) < 0.2f) ? formantRatio : 1.0f;
-
+            double newHarmEnergy = 0.0;
             for (int k = 0; k < kNumBins; ++k)
             {
                 const float srcExcIdx = static_cast<float> (k) / effPitch;
                 const float srcEnvIdx = static_cast<float> (k) / effFormant;
 
-                float mOut = 0.0f;
+                float hOut = 0.0f;
                 if (srcExcIdx < static_cast<float> (kNumBins - 1) && srcEnvIdx < static_cast<float> (kNumBins - 1))
-                {
-                    const float excVal = interpArray (excBuf, srcExcIdx);
-                    const float envVal = interpArray (envBuf, srcEnvIdx);
-                    mOut = excVal * envVal;
-                }
+                    hOut = interpArray (excHarm[ch], srcExcIdx) * interpArray (envBuf, srcEnvIdx);
 
-                // Gentle high-bin rolloff near Nyquist to prevent aliasing when shifting up
                 if (k > kNumBins - 32)
                 {
                     const float fade = static_cast<float> (kNumBins - 1 - k) / 31.0f;
-                    mOut *= juce::jlimit (0.0f, 1.0f, fade);
+                    hOut *= juce::jlimit (0.0f, 1.0f, fade);
                 }
 
-                outMag[static_cast<size_t> (k)] = mOut;
-                newEnergy += static_cast<double> (mOut) * static_cast<double> (mOut);
+                outHarmMag[static_cast<size_t> (k)] = hOut;
+                newHarmEnergy += static_cast<double> (hOut) * static_cast<double> (hOut);
             }
 
-            // Mild energy balance (50%) so extreme formant shifts remain audible & punchy while keeping dark/shrill timbre
-            const float rmsGain = (newEnergy > 1.0e-9 && origEnergy > 1.0e-9)
-                                      ? juce::jlimit (0.5f, 2.0f, static_cast<float> (std::pow (origEnergy / newEnergy, 0.25)))
-                                      : 1.0f;
+            const float harmRmsGain = (newHarmEnergy > 1.0e-9 && origHarmEnergy > 1.0e-9)
+                                          ? juce::jlimit (0.65f, 1.55f, static_cast<float> (std::pow (origHarmEnergy / newHarmEnergy, 0.20)))
+                                          : 1.0f;
 
-            // 4) Reconstruct complex spectrum preserving inter-channel phase difference!
             for (int k = 0; k < kNumBins; ++k)
             {
                 const int mappedSrc = juce::jlimit (0, kNumBins - 1, static_cast<int> (std::round (static_cast<float> (k) / effPitch)));
                 const float ipd = (ch == 0) ? 0.0f : (phaseB[1][static_cast<size_t> (mappedSrc)] - phaseB[0][static_cast<size_t> (mappedSrc)]);
-                const float ph = synPhase[static_cast<size_t> (k)] + ipd;
-                const float m = outMag[static_cast<size_t> (k)] * rmsGain;
+                const float hPh = synPhase[static_cast<size_t> (k)] + ipd;
+                const float hM  = outHarmMag[static_cast<size_t> (k)] * harmRmsGain;
 
-                outSpec[ch][static_cast<size_t> (2 * k)]     = m * std::cos (ph);
-                outSpec[ch][static_cast<size_t> (2 * k + 1)] = m * std::sin (ph);
+                const float nPh = phaseB[ch][static_cast<size_t> (k)];
+                const float nM  = noiseMag[ch][static_cast<size_t> (k)];
+
+                outSpec[ch][static_cast<size_t> (2 * k)]     = hM * std::cos (hPh) + nM * std::cos (nPh);
+                outSpec[ch][static_cast<size_t> (2 * k + 1)] = hM * std::sin (hPh) + nM * std::sin (nPh);
             }
 
             fft.performRealOnlyInverseTransform (outSpec[ch].data());
@@ -654,13 +738,19 @@ private:
     std::array<std::vector<float>, 2> outSpec;
     std::array<std::vector<float>, 2> magB;
     std::array<std::vector<float>, 2> phaseB;
-    std::vector<float> outMag;
+    std::array<std::vector<float>, 2> excHarm;
+    std::array<std::vector<float>, 2> noiseMag;
 
+    std::vector<float> magMid;
+    std::vector<float> harmMask;
+    std::vector<float> logSpecOrig;
+    std::vector<float> logSpecWork;
+    std::vector<float> outHarmMag;
     std::vector<float> instFreq;
     std::vector<float> synPhase;
+    std::vector<float> nextSynPhase;
     std::vector<float> cepstrumBuf;
     std::vector<float> envBuf;
-    std::vector<float> excBuf;
     std::vector<int> peakBinForBin;
     std::vector<uint8_t> isPeak;
 
@@ -682,6 +772,7 @@ private:
     float liveSlowMidi = 0.0f;
     bool liveVoiced = false;
     bool wasTransparent = true;
+    int transientCooldown = 0;
 };
 
 } // namespace pitchcraft

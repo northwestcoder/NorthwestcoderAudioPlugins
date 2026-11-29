@@ -19,6 +19,7 @@ Each release includes:
 - **`DayInTheLife`** ([`plugins/DayInTheLife`](plugins/DayInTheLife)) — Orchestral crescendo generator that analyzes incoming audio/chord context and builds a multi-section orchestral swell toward a climax chord.
 - **`DopplerSpace`** ([`plugins/DopplerSpace`](plugins/DopplerSpace)) — Moving-source Doppler and acoustic space processor that simulates realistic pitch shift, distance attenuation, air absorption, and room reflections as a sound source moves past the listener.
 - **`PitchCraft`** ([`plugins/PitchCraft`](plugins/PitchCraft)) — Melodyne / Auto-Tune hybrid workstation combining a metered note-blob editor (`GRID`), a real-time formant-preserving pitch corrector (`LIVE`), and a DAW audio capture workflow (`TRANSFER`). See [`plugins/PitchCraft/README.md`](plugins/PitchCraft/README.md) for detailed usage.
+- **`Syrinx`** ([`plugins/Syrinx`](plugins/Syrinx)) — Hybrid avian vocal/lead processor combining real-time YIN pitch/phrase tracking, a dual-voice syrinx resonator + onset chirp/trill modulator, a pitch-locked or call-and-response bird audio sampler (with 5 built-in presets and drag-and-drop audio loading), and an STFT spectral morph engine.
 
 ## Directory Structure
 
@@ -32,7 +33,8 @@ NorthwestcoderAudioPlugins/
 │   ├── ArpeggiatorInTheStyleOf/
 │   ├── DayInTheLife/
 │   ├── DopplerSpace/
-│   └── PitchCraft/
+│   ├── PitchCraft/
+│   └── Syrinx/
 ├── shared/                 # Optional shared DSP/UI headers or libraries across plugins
 └── build/                  # CMake build output (gitignored)
 ```

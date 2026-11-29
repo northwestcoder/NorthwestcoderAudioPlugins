@@ -77,6 +77,7 @@ private:
         NoteTimingMove,
         NoteTimingLeft,
         NoteTimingRight,
+        NoteDrift,
         NoteVibrato,
         NoteFormant
     };
@@ -85,6 +86,7 @@ private:
     {
         int index = -1;
         float pitchOffsetSt = 0.0f;
+        float pitchDriftScale = 1.0f;
         float vibratoScale = 1.0f;
         float formantShiftSt = 0.0f;
         int64_t editStartSample = 0;

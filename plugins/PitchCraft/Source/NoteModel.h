@@ -14,6 +14,7 @@ struct PitchFrame
 {
     double sampleCenter = 0.0;
     float midiPitch = 0.0f;
+    float slowMidi = 0.0f; // Slow intonation trend (< ~3 Hz) separated from vibrato
     float clarity = 0.0f;
     float rms = 0.0f;
     bool voiced = false;
@@ -29,6 +30,7 @@ struct NoteBlob
 
     float detectedMidi = 60.0f;     // Weighted median pitch of original note
     float pitchOffsetSt = 0.0f;     // Semitones added to detectedMidi
+    float pitchDriftScale = 1.0f;   // 0.0 = flat intonation center, 1.0 = original slow pitch drift
     float vibratoScale = 1.0f;      // 0.0 = flat (no vibrato), 1.0 = original, 2.0 = double
     float formantShiftSt = 0.0f;    // -12 (darker) to +12 (shrill)
     float peakRms = 0.1f;
@@ -36,8 +38,9 @@ struct NoteBlob
     int startFrame = 0;             // Inclusive index into frames
     int endFrame = 0;               // Exclusive index into frames
 
-    // Normalized per-bin contour inside note for crisp visualization (24-64 points)
-    std::vector<float> visualPitchCurve; // relative to detectedMidi (in semitones)
+    // Normalized per-bin contours inside note for crisp visualization (32 points)
+    std::vector<float> visualDriftCurve; // slowMidi - detectedMidi (semitones)
+    std::vector<float> visualVibCurve;   // midiPitch - slowMidi (semitones)
     std::vector<float> visualRmsCurve;   // 0..1 normalized energy
 
     bool selected = false;
@@ -68,6 +71,50 @@ struct EngineSnapshot
     int revision = 0;
 };
 
+/** Computes smooth slow pitch trend (`slowMidi`) across a note's frames to separate drift from vibrato. */
+inline void computeSlowTrendForNote (std::vector<PitchFrame>& frames, const NoteBlob& n, double sampleRate, int hopSize)
+{
+    const int nFrames = static_cast<int> (frames.size());
+    const int f0 = std::max (0, n.startFrame);
+    const int f1 = std::min (nFrames, n.endFrame);
+    if (f1 <= f0)
+        return;
+
+    const double hopSec = static_cast<double> (std::max (1, hopSize)) / std::max (8000.0, sampleRate);
+    // ~140 ms half-window smooths out 4-9 Hz vibrato cleanly while preserving slow drift
+    const int halfWin = juce::jlimit (6, 40, static_cast<int> (std::round (0.14 / hopSec)));
+
+    std::vector<float> slowVals (static_cast<size_t> (f1 - f0), n.detectedMidi);
+    for (int f = f0; f < f1; ++f)
+    {
+        if (! frames[static_cast<size_t> (f)].voiced)
+        {
+            slowVals[static_cast<size_t> (f - f0)] = n.detectedMidi;
+            continue;
+        }
+        double sumW = 0.0;
+        double sumP = 0.0;
+        const int kMin = std::max (f0, f - halfWin);
+        const int kMax = std::min (f1 - 1, f + halfWin);
+        for (int k = kMin; k <= kMax; ++k)
+        {
+            const auto& fr = frames[static_cast<size_t> (k)];
+            if (! fr.voiced)
+                continue;
+            const double dist = static_cast<double> (std::abs (k - f)) / static_cast<double> (halfWin + 1);
+            const double w = (1.0 - dist) * static_cast<double> (fr.rms + 0.01f);
+            sumW += w;
+            sumP += w * static_cast<double> (fr.midiPitch);
+        }
+        slowVals[static_cast<size_t> (f - f0)] = (sumW > 1.0e-9)
+            ? static_cast<float> (sumP / sumW)
+            : frames[static_cast<size_t> (f)].midiPitch;
+    }
+
+    for (int f = f0; f < f1; ++f)
+        frames[static_cast<size_t> (f)].slowMidi = slowVals[static_cast<size_t> (f - f0)];
+}
+
 class NoteProject
 {
 public:
@@ -88,6 +135,7 @@ public:
         for (auto& n : notes)
         {
             n.id = nextNoteId++;
+            computeSlowTrendForNote (frames, n, sampleRate, hopSize);
             rebuildVisualContours (n);
         }
         ++revision;
@@ -152,6 +200,20 @@ public:
         ++revision;
     }
 
+    void tightenPitchDrift (float targetDriftScale, bool selectedOnly)
+    {
+        if (notes.empty()) return;
+        pushUndoState();
+        const float val = juce::jlimit (0.0f, 1.0f, targetDriftScale);
+        for (auto& n : notes)
+        {
+            if (selectedOnly && ! n.selected)
+                continue;
+            n.pitchDriftScale = val;
+        }
+        ++revision;
+    }
+
     void removeAllVibrato (bool selectedOnly)
     {
         if (notes.empty()) return;
@@ -162,6 +224,14 @@ public:
                 continue;
             n.vibratoScale = 0.0f;
         }
+        ++revision;
+    }
+
+    void setSelectedDrift (float scale)
+    {
+        for (auto& n : notes)
+            if (n.selected)
+                n.pitchDriftScale = juce::jlimit (0.0f, 1.0f, scale);
         ++revision;
     }
 
@@ -222,6 +292,7 @@ public:
             if (selectedOnly && ! n.selected)
                 continue;
             n.pitchOffsetSt = 0.0f;
+            n.pitchDriftScale = 1.0f;
             n.vibratoScale = 1.0f;
             n.formantShiftSt = 0.0f;
             n.editStartSample = n.origStartSample;
@@ -275,6 +346,7 @@ public:
         left.endFrame = splitFrame;
         left.detectedMidi = computeMedianMidi (left.startFrame, left.endFrame, orig.detectedMidi);
         left.pitchOffsetSt = (orig.detectedMidi + orig.pitchOffsetSt) - left.detectedMidi;
+        computeSlowTrendForNote (frames, left, sampleRate, hopSize);
         rebuildVisualContours (left);
 
         NoteBlob right = orig;
@@ -284,6 +356,7 @@ public:
         right.startFrame = splitFrame;
         right.detectedMidi = computeMedianMidi (right.startFrame, right.endFrame, orig.detectedMidi);
         right.pitchOffsetSt = (orig.detectedMidi + orig.pitchOffsetSt) - right.detectedMidi;
+        computeSlowTrendForNote (frames, right, sampleRate, hopSize);
         rebuildVisualContours (right);
 
         notes[static_cast<size_t> (noteIndex)] = std::move (left);
@@ -302,7 +375,6 @@ public:
         if (sel.size() < 2)
             return false;
 
-        // Only merge contiguous runs of selected notes
         pushUndoState();
         std::vector<NoteBlob> merged;
         for (size_t i = 0; i < notes.size();)
@@ -341,6 +413,7 @@ public:
                 std::sort (vals.begin(), vals.end());
                 m.detectedMidi = vals[vals.size() / 2];
             }
+            computeSlowTrendForNote (frames, m, sampleRate, hopSize);
             rebuildVisualContours (m);
             merged.push_back (std::move (m));
             i = j;
@@ -354,7 +427,8 @@ public:
     void rebuildVisualContours (NoteBlob& n) const
     {
         static constexpr int kPoints = 32;
-        n.visualPitchCurve.assign (kPoints, 0.0f);
+        n.visualDriftCurve.assign (kPoints, 0.0f);
+        n.visualVibCurve.assign (kPoints, 0.0f);
         n.visualRmsCurve.assign (kPoints, 0.25f);
 
         const int fCount = std::max (1, n.endFrame - n.startFrame);
@@ -370,8 +444,12 @@ public:
             if (! frames.empty())
             {
                 const auto& fr = frames[static_cast<size_t> (fIdx)];
-                n.visualPitchCurve[static_cast<size_t> (i)] =
-                    fr.voiced ? juce::jlimit (-6.0f, 6.0f, fr.midiPitch - n.detectedMidi) : 0.0f;
+                if (fr.voiced)
+                {
+                    const float slow = (fr.slowMidi > 1.0f) ? fr.slowMidi : fr.midiPitch;
+                    n.visualDriftCurve[static_cast<size_t> (i)] = juce::jlimit (-6.0f, 6.0f, slow - n.detectedMidi);
+                    n.visualVibCurve[static_cast<size_t> (i)]   = juce::jlimit (-4.0f, 4.0f, fr.midiPitch - slow);
+                }
                 n.visualRmsCurve[static_cast<size_t> (i)] = juce::jlimit (0.1f, 1.0f, fr.rms / maxRms);
             }
         }
@@ -387,7 +465,6 @@ public:
         snap->notes = notes;
         snap->revision = revision;
 
-        // Sort notes by editStartSample and enforce non-overlap for deterministic time mapping
         std::sort (snap->notes.begin(), snap->notes.end(),
                    [] (const NoteBlob& a, const NoteBlob& b) { return a.editStartSample < b.editStartSample; });
 
